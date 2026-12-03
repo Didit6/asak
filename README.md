@@ -32,3 +32,4 @@ Then visit `http://localhost:8080`.
 - Chat history is stored only in the current browser's localStorage. Clearing browser data removes it.
 - This is a client-side static app. Do not put private API keys or secrets in its files.
 # asak
+# asak

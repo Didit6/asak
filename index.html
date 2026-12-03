@@ -1,33 +1,260 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#10131b"><meta name="description" content="Axak — an AI chat powered by Puter.js.">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131b">
+  <meta name="description" content="Axak — AI chat with universal file attachments powered by Puter.js">
+
   <title>Axak — AI Chat</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%237c6cff'/%3E%3Cpath d='M25 68 50 22l25 46H25Zm14-12h22' fill='none' stroke='white' stroke-width='8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%237c6cff'/%3E%3Ctext x='50' y='69' text-anchor='middle' font-size='65' fill='white' font-family='Arial'%3EA%3C/text%3E%3C/svg%3E">
+
   <link rel="stylesheet" href="assets/style.css">
+
+  <!-- Puter.js -->
   <script src="https://js.puter.com/v2/"></script>
+
+  <!-- Markdown renderer -->
   <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+  <!-- HTML sanitizer -->
   <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+
   <script defer src="assets/app.js"></script>
 </head>
+
 <body>
   <div class="app-shell">
+
+    <!-- SIDEBAR -->
     <aside class="sidebar" id="sidebar">
-      <div class="brand"><div class="brand-mark">A</div><span>axak</span><button class="icon-btn mobile-close" id="closeSidebar" aria-label="Close sidebar">×</button></div>
-      <button class="new-chat" id="newChat"><span>＋</span> New chat</button>
-      <div class="history-label">YOUR CHATS</div><div class="chat-list" id="chatList"></div>
+
+      <div class="brand">
+        <div class="brand-mark">A</div>
+        <span>axak</span>
+        <button class="icon-btn mobile-close" id="closeSidebar" aria-label="Close sidebar">×</button>
+      </div>
+
+      <button class="new-chat" id="newChat">
+        <span>＋</span>
+        New chat
+      </button>
+
+      <div class="history-label">YOUR CHATS</div>
+
+      <div class="chat-list" id="chatList"></div>
+
       <div class="side-bottom">
-        <div class="account-row"><div class="avatar small">A</div><div class="account-info"><b id="accountName">Guest</b><small id="accountStatus">Not signed in</small></div><button class="icon-btn" id="accountBtn" title="Sign in / account">⋯</button></div>
-        <div class="side-note">AI powered by <b>Puter.js</b></div>
+        <div class="account-row">
+
+          <div class="avatar small">A</div>
+
+          <div class="account-info">
+            <b id="accountName">Guest</b>
+            <small id="accountStatus">Not signed in</small>
+          </div>
+
+          <button class="icon-btn" id="accountBtn" title="Account">⋯</button>
+        </div>
+
+        <div class="side-note">
+          AI powered by <b>Puter.js</b>
+        </div>
       </div>
     </aside>
+
+    <!-- MAIN -->
     <main class="main">
-      <header class="topbar"><button class="icon-btn menu-btn" id="openSidebar" aria-label="Open sidebar">☰</button><div class="top-title">AI Assistant <span class="online-dot"></span></div><div class="top-actions"><select id="modelSelect" aria-label="Claude model"><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="claude-fable-5-2">Claude Fable 5.2</option><option value="claude-sonnet-5">Claude Sonnet 5</option><option value="claude-opus-5">Claude Opus 5</option><option value="claude-sonnet-4-6">Claude Sonnet 4.6</option><option value="claude-haiku-4-5">Claude Haiku 4.5</option><option value="claude-opus-4-8">Claude Opus 4.8</option><option value="claude-opus-5-fast">Claude Opus 5 Fast</option></select><button class="icon-btn" id="clearChat" title="Clear current chat">⌫</button></div></header>
-      <section class="conversation" id="conversation"><div class="welcome" id="welcome"><div class="welcome-logo">✳</div><p class="eyebrow">YOUR AI WORKSPACE</p><h1>What can I help<br><span>you with today?</span></h1><p class="welcome-sub">Ask anything, explore ideas, or build something great.</p><div class="suggestions"><button class="suggestion" data-prompt="Explain a complex topic in simple terms."><span>◈</span><b>Explain a topic</b><small>Make something easier to understand</small></button><button class="suggestion" data-prompt="Help me brainstorm creative project ideas."><span>✧</span><b>Brainstorm ideas</b><small>Explore new possibilities</small></button><button class="suggestion" data-prompt="Write a clean JavaScript example and explain it."><span>⌘</span><b>Write code</b><small>Build and debug with AI</small></button><button class="suggestion" data-prompt="Create a practical step-by-step learning plan for a new skill."><span>↗</span><b>Make a plan</b><small>Turn goals into clear steps</small></button></div></div><div class="messages" id="messages"></div></section>
-      <footer class="composer-wrap"><form class="composer" id="chatForm"><textarea id="promptInput" rows="1" placeholder="Message Axak..." aria-label="Message" required></textarea><div class="composer-bottom"><span class="hint">↵ to send · Shift + ↵ for new line</span><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message">↑</button></div></form><p class="disclaimer">Axak can make mistakes. Verify important information.</p></footer>
+
+      <!-- HEADER -->
+      <header class="topbar">
+
+        <button class="icon-btn menu-btn" id="openSidebar" aria-label="Open sidebar">
+          ☰
+        </button>
+
+        <div class="top-title">
+          AI Assistant
+          <span class="online-dot"></span>
+        </div>
+
+        <div class="top-actions">
+
+          <select id="modelSelect" aria-label="AI model">
+            <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
+            <option value="claude-opus-5-5">Claude Opus 5.5</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5</option>
+            <option value="claude-fable-5-2">Claude Fable 5.2</option>
+            <option value="claude-sonnet-5">Claude Sonnet 5</option>
+            <option value="claude-opus-5">Claude Opus 5</option>
+            <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
+            <option value="claude-haiku-4-5">Claude Haiku 4.5</option>
+            <option value="claude-opus-4-8">Claude Opus 4.8</option>
+            <option value="claude-opus-5-fast">Claude Opus 5 Fast</option>
+          </select>
+
+          <button class="icon-btn" id="clearChat" title="Clear current chat">
+            ⌫
+          </button>
+
+        </div>
+      </header>
+
+      <!-- CONVERSATION -->
+      <section class="conversation" id="conversation">
+
+        <div class="welcome" id="welcome">
+
+          <div class="welcome-logo">✳</div>
+
+          <p class="eyebrow">YOUR AI WORKSPACE</p>
+
+          <h1>
+            What can I help
+            <br>
+            <span>you with today?</span>
+          </h1>
+
+          <p class="welcome-sub">
+            Ask anything, explore ideas, or upload files to analyze.
+          </p>
+
+          <div class="suggestions">
+
+            <button class="suggestion" data-prompt="Explain a complex topic in simple terms.">
+              <span>◈</span>
+              <b>Explain a topic</b>
+              <small>Make something easier to understand</small>
+            </button>
+
+            <button class="suggestion" data-prompt="Help me brainstorm creative project ideas.">
+              <span>✧</span>
+              <b>Brainstorm ideas</b>
+              <small>Explore new possibilities</small>
+            </button>
+
+            <button class="suggestion" data-prompt="Write a clean JavaScript example and explain it.">
+              <span>⌘</span>
+              <b>Write code</b>
+              <small>Build and debug with AI</small>
+            </button>
+
+            <button class="suggestion" data-prompt="Create a practical step-by-step learning plan for a new skill.">
+              <span>↗</span>
+              <b>Make a plan</b>
+              <small>Turn goals into clear steps</small>
+            </button>
+
+          </div>
+        </div>
+
+        <div class="messages" id="messages"></div>
+
+      </section>
+
+      <!-- COMPOSER -->
+      <footer class="composer-wrap">
+
+        <div class="drop-overlay" id="dropOverlay">
+          <div>
+            <span>＋</span>
+            <b>Drop files to attach</b>
+          </div>
+        </div>
+
+        <div class="attachment-list" id="attachmentList"></div>
+
+        <form class="composer" id="chatForm">
+
+          <textarea
+            id="promptInput"
+            rows="1"
+            placeholder="Message Axak..."
+            aria-label="Message"
+          ></textarea>
+
+          <div class="composer-bottom">
+
+            <div class="composer-left">
+
+              <button
+                type="button"
+                class="attach-btn"
+                id="attachBtn"
+                title="Attach files"
+                aria-label="Attach files"
+              >
+                <span>＋</span>
+                <span class="attach-label">Attach files</span>
+              </button>
+
+              <span class="hint">
+                Any extension · Multiple files
+              </span>
+
+            </div>
+
+            <button
+              class="send-btn"
+              id="sendBtn"
+              type="submit"
+              aria-label="Send message"
+            >
+              ↑
+            </button>
+
+          </div>
+
+        </form>
+
+        <!-- No extension whitelist -->
+        <input
+          type="file"
+          id="fileInput"
+          multiple
+          hidden
+        >
+
+        <p class="disclaimer">
+          Axak can make mistakes. Verify important information.
+          File support depends on the selected AI model.
+        </p>
+
+      </footer>
+
     </main>
   </div>
+
+  <!-- TOAST -->
   <div class="toast" id="toast" role="status"></div>
-  <div class="modal-backdrop" id="modal"><div class="modal"><button class="modal-x" id="modalClose">×</button><div class="modal-icon">A</div><h2>Connect your Puter account</h2><p>Start chatting directly. Puter may request authentication when required; AI usage follows Puter’s user-pays model.</p><button class="primary-btn" id="signInBtn">Continue with Puter</button><small>Axak never asks for or stores your Puter password or API keys.</small></div></div>
-</body></html>
+
+  <!-- ACCOUNT MODAL -->
+  <div class="modal-backdrop" id="modal">
+
+    <div class="modal">
+
+      <button class="modal-x" id="modalClose">×</button>
+
+      <div class="modal-icon">A</div>
+
+      <h2>Connect your Puter account</h2>
+
+      <p>
+        Connect your Puter account to use AI and cloud file storage.
+        Usage follows Puter's current user-pays model.
+      </p>
+
+      <button class="primary-btn" id="signInBtn">
+        Continue with Puter
+      </button>
+
+      <small>
+        Axak never asks for or stores your Puter password or API keys.
+      </small>
+
+    </div>
+  </div>
+
+</body>
+</html>

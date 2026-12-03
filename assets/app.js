@@ -1,237 +1,638 @@
 (() => {
-  const $ = id => document.getElementById(id);
-  const STORE = 'axak.puter.chat.v2';
+  'use strict';
 
-  let chats = load();
+  const $ = id => document.getElementById(id);
+
+  const STORE = 'axak.puter.chat.v3';
+  const UPLOAD_DIR = 'axak-uploads';
+
+  // Claude file attachment limit documented by Puter.
+  const MAX_FILE_SIZE = 30 * 1024 * 1024;
+
+  let chats = loadChats();
   let activeId = chats[0]?.id || null;
+
+  let pendingFiles = [];
   let busy = false;
+  let toastTimer = null;
 
   const model = () => $('modelSelect').value;
 
-  function load() {
+  // --------------------------------------------------
+  // STORAGE
+  // --------------------------------------------------
+
+  function loadChats() {
     try {
-      const x = JSON.parse(localStorage.getItem(STORE));
-      return Array.isArray(x) ? x : [];
+      const data = JSON.parse(localStorage.getItem(STORE));
+
+      return Array.isArray(data)
+        ? data
+        : [];
     } catch {
       return [];
     }
   }
 
-  function save() {
+  function saveChats() {
     try {
-      localStorage.setItem(STORE, JSON.stringify(chats));
+      localStorage.setItem(
+        STORE,
+        JSON.stringify(chats)
+      );
     } catch {
-      toast('Browser storage is full; this chat may not be saved.');
+      toast(
+        'Browser storage is full. Some chat history may not be saved.'
+      );
     }
   }
 
-  const active = () => chats.find(c => c.id === activeId);
-
-  function toast(s) {
-    $('toast').textContent = s;
-    $('toast').classList.add('show');
-
-    setTimeout(
-      () => $('toast').classList.remove('show'),
-      2300
-    );
+  function activeChat() {
+    return chats.find(chat => chat.id === activeId);
   }
 
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, c => ({
+  function createId() {
+    if (crypto.randomUUID) {
+      return crypto.randomUUID();
+    }
+
+    return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  // --------------------------------------------------
+  // HELPERS
+  // --------------------------------------------------
+
+  function toast(message) {
+    const el = $('toast');
+
+    el.textContent = message;
+    el.classList.add('show');
+
+    clearTimeout(toastTimer);
+
+    toastTimer = setTimeout(() => {
+      el.classList.remove('show');
+    }, 3000);
+  }
+
+  function escapeHTML(value) {
+    return String(value).replace(/[&<>"']/g, char => ({
       '&': '&amp;',
       '<': '&lt;',
       '>': '&gt;',
       '"': '&quot;',
       "'": '&#39;'
-    }[c]));
+    })[char]);
   }
 
-  function md(s) {
-    const h = window.marked
-      ? marked.parse(s)
-      : `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
+  function formatSize(bytes) {
+    if (!Number.isFinite(bytes)) {
+      return 'Unknown size';
+    }
 
-    return window.DOMPurify
-      ? DOMPurify.sanitize(h)
-      : `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
+    if (bytes < 1024) {
+      return `${bytes} B`;
+    }
+
+    if (bytes < 1024 * 1024) {
+      return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+
+    if (bytes < 1024 * 1024 * 1024) {
+      return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+    }
+
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
   }
 
-  function messageHtml(m, i) {
-    const u = m.role === 'user';
+  function fileIcon(file) {
+    const name = file.name || '';
+    const ext = name.includes('.')
+      ? name.split('.').pop().toLowerCase()
+      : '';
+
+    const type = file.type || '';
+
+    if (type.startsWith('image/')) return '▧';
+    if (type.startsWith('video/')) return '▶';
+    if (type.startsWith('audio/')) return '♫';
+
+    if ([
+      'pdf'
+    ].includes(ext)) return 'PDF';
+
+    if ([
+      'zip', 'rar', '7z', 'tar', 'gz'
+    ].includes(ext)) return 'ZIP';
+
+    if ([
+      'js', 'ts', 'jsx', 'tsx', 'py',
+      'php', 'java', 'c', 'cpp', 'go',
+      'rs', 'html', 'css', 'json'
+    ].includes(ext)) return '</>';
+
+    if ([
+      'doc', 'docx', 'odt', 'rtf'
+    ].includes(ext)) return 'DOC';
+
+    if ([
+      'xls', 'xlsx', 'csv', 'ods'
+    ].includes(ext)) return 'XLS';
+
+    if ([
+      'ppt', 'pptx', 'odp'
+    ].includes(ext)) return 'PPT';
+
+    return 'FILE';
+  }
+
+  function renderMarkdown(value) {
+    const source = String(value || '');
+
+    let html;
+
+    if (window.marked) {
+      html = window.marked.parse(source);
+    } else {
+      html = `<p>${escapeHTML(source).replace(/\n/g, '<br>')}</p>`;
+    }
+
+    if (window.DOMPurify) {
+      return window.DOMPurify.sanitize(html);
+    }
+
+    return `<p>${escapeHTML(source).replace(/\n/g, '<br>')}</p>`;
+  }
+
+  function getErrorMessage(error) {
+    const message = error?.message || String(error);
+
+    if (
+      error?.code === 'storage_limit_reached' ||
+      error?.status === 413
+    ) {
+      return 'Puter storage quota is full. Delete unused uploaded files or use another account.';
+    }
+
+    if (
+      /sign.?in|auth|unauthorized/i.test(message)
+    ) {
+      return 'Puter authentication is required. Connect your Puter account and try again.';
+    }
+
+    if (
+      /quota|too large|size limit|input_too_large/i.test(message)
+    ) {
+      return 'The file or request exceeds the available size limit.';
+    }
+
+    return message;
+  }
+
+  // --------------------------------------------------
+  // CHAT CREATION
+  // --------------------------------------------------
+
+  function newChat() {
+    const chat = {
+      id: createId(),
+      title: 'New chat',
+      messages: []
+    };
+
+    chats.unshift(chat);
+
+    activeId = chat.id;
+
+    pendingFiles = [];
+
+    saveChats();
+    render();
+
+    $('promptInput').focus();
+  }
+
+  function setBusy(value) {
+    busy = value;
+
+    $('sendBtn').disabled = value;
+    $('sendBtn').textContent = value ? '…' : '↑';
+
+    $('modelSelect').disabled = value;
+    $('attachBtn').disabled = value;
+    $('newChat').disabled = value;
+  }
+
+  // --------------------------------------------------
+  // FILE ATTACHMENTS
+  // --------------------------------------------------
+
+  function addFiles(fileList) {
+    if (busy) {
+      toast('Wait until the current response finishes.');
+      return;
+    }
+
+    const incoming = Array.from(fileList || []);
+
+    if (!incoming.length) return;
+
+    let added = 0;
+
+    for (const file of incoming) {
+      if (!(file instanceof File)) continue;
+
+      if (file.size > MAX_FILE_SIZE) {
+        toast(
+          `${file.name}: exceeds the 30 MB Claude attachment limit.`
+        );
+
+        continue;
+      }
+
+      const duplicate = pendingFiles.some(existing =>
+        existing.name === file.name &&
+        existing.size === file.size &&
+        existing.lastModified === file.lastModified
+      );
+
+      if (duplicate) continue;
+
+      pendingFiles.push(file);
+
+      added++;
+    }
+
+    if (added) {
+      toast(`${added} file(s) attached.`);
+    }
+
+    renderAttachments();
+  }
+
+  function removePendingFile(index) {
+    pendingFiles.splice(index, 1);
+
+    renderAttachments();
+  }
+
+  function renderAttachments() {
+    const container = $('attachmentList');
+
+    container.innerHTML = pendingFiles
+      .map((file, index) => `
+        <div class="attachment">
+
+          <div class="attachment-icon">
+            ${escapeHTML(fileIcon(file))}
+          </div>
+
+          <div class="attachment-info">
+
+            <span class="attachment-name"
+                  title="${escapeHTML(file.name)}">
+              ${escapeHTML(file.name)}
+            </span>
+
+            <span class="attachment-size">
+              ${escapeHTML(formatSize(file.size))}
+            </span>
+
+          </div>
+
+          <button
+            class="attachment-remove"
+            type="button"
+            data-remove-file="${index}"
+            aria-label="Remove ${escapeHTML(file.name)}"
+          >×</button>
+
+        </div>
+      `)
+      .join('');
+  }
+
+  async function uploadPendingFiles() {
+    if (!pendingFiles.length) {
+      return [];
+    }
+
+    if (!window.puter?.fs?.upload) {
+      throw new Error(
+        'Puter Filesystem is unavailable. Reload the page and try again.'
+      );
+    }
+
+    const files = [...pendingFiles];
+
+    toast(`Uploading ${files.length} file(s)...`);
+
+    const uploaded = await puter.fs.upload(
+      files,
+      UPLOAD_DIR,
+      {
+        createMissingParents: true,
+        dedupeName: true,
+
+        progress: (operationId, progress) => {
+          const percent = Math.round(progress);
+
+          $('sendBtn').textContent = `${percent}%`;
+        }
+      }
+    );
+
+    const items = Array.isArray(uploaded)
+      ? uploaded
+      : [uploaded];
+
+    if (items.length !== files.length) {
+      throw new Error(
+        'The upload result does not match the selected files.'
+      );
+    }
+
+    return items.map((item, index) => {
+      if (!item?.path) {
+        throw new Error(
+          `Puter did not return a storage path for ${files[index].name}.`
+        );
+      }
+
+      return {
+        name: files[index].name,
+        size: files[index].size,
+        type: files[index].type || 'application/octet-stream',
+        path: item.path
+      };
+    });
+  }
+
+  // --------------------------------------------------
+  // MESSAGE RENDERING
+  // --------------------------------------------------
+
+  function renderFileReferences(files) {
+    if (!Array.isArray(files) || !files.length) {
+      return '';
+    }
 
     return `
-      <article class="message ${u ? 'user' : ''}">
-        <div class="message-avatar">${u ? 'Y' : 'A'}</div>
+      <div class="message-files">
+        ${files.map(file => `
+          <div class="message-file">
+
+            <span>${escapeHTML(fileIcon(file))}</span>
+
+            <div>
+              <b>${escapeHTML(file.name)}</b>
+              <small>${escapeHTML(formatSize(file.size))}</small>
+            </div>
+
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderMessage(message, index) {
+    const isUser = message.role === 'user';
+
+    const content = isUser
+      ? `<p>${escapeHTML(message.content || '').replace(/\n/g, '<br>')}</p>`
+      : renderMarkdown(message.content || '');
+
+    return `
+      <article class="message ${isUser ? 'user' : ''}">
+
+        <div class="message-avatar">
+          ${isUser ? 'Y' : 'A'}
+        </div>
 
         <div class="message-body">
-          ${
-            u
-              ? `<p>${esc(m.content).replace(/\n/g, '<br>')}</p>`
-              : md(m.content)
-          }
+
+          ${renderFileReferences(message.files)}
+
+          ${content}
 
           ${
-            !u
-              ? `<div class="message-tools">
-                   <button data-copy="${i}">Copy response</button>
-                 </div>`
+            !isUser
+              ? `
+                <div class="message-tools">
+                  <button type="button" data-copy="${index}">
+                    Copy response
+                  </button>
+                </div>
+              `
               : ''
           }
+
         </div>
       </article>
     `;
   }
 
   function render() {
-    $('chatList').innerHTML = chats.length
-      ? chats.map(c => `
-          <div class="history-item ${c.id === activeId ? 'active' : ''}"
-               data-id="${esc(c.id)}">
+    const list = $('chatList');
 
-            <span>▤ &nbsp;${esc(c.title || 'New chat')}</span>
+    list.innerHTML = chats.length
+      ? chats.map(chat => `
+          <div
+            class="history-item ${chat.id === activeId ? 'active' : ''}"
+            data-id="${escapeHTML(chat.id)}"
+          >
+
+            <span>
+              ▤ &nbsp;${escapeHTML(chat.title || 'New chat')}
+            </span>
 
             <button
-              data-delete="${esc(c.id)}"
+              type="button"
+              data-delete="${escapeHTML(chat.id)}"
               title="Delete chat"
             >×</button>
 
           </div>
         `).join('')
-      : '<div class="empty-history">Your conversations will appear here.</div>';
+      : `
+        <div class="empty-history">
+          Your conversations will appear here.
+        </div>
+      `;
 
-    const c = active();
+    const chat = activeChat();
 
     $('welcome').style.display =
-      c && c.messages.length ? 'none' : 'block';
+      chat && chat.messages.length
+        ? 'none'
+        : 'block';
 
-    $('messages').innerHTML = c
-      ? c.messages.map(messageHtml).join('')
+    $('messages').innerHTML = chat
+      ? chat.messages.map(renderMessage).join('')
       : '';
 
     $('conversation').scrollTop =
       $('conversation').scrollHeight;
+
+    renderAttachments();
   }
 
-  function newChat() {
-    const c = {
-      id: (crypto.randomUUID && crypto.randomUUID()) || String(Date.now()),
-      title: 'New chat',
-      messages: []
-    };
-
-    chats.unshift(c);
-    activeId = c.id;
-
-    save();
-    render();
-
-    $('promptInput').focus();
-  }
-
-  function setBusy(v) {
-    busy = v;
-
-    $('sendBtn').disabled = v;
-    $('sendBtn').textContent = v ? '…' : '↑';
-    $('modelSelect').disabled = v;
-  }
+  // --------------------------------------------------
+  // PUTER AUTHENTICATION
+  // --------------------------------------------------
 
   async function checkAuth() {
     try {
-      const yes = !!(
-        window.puter &&
-        await puter.auth.isSignedIn()
-      );
-
-      if (yes) {
-        const u = await puter.auth.getUser();
-
-        $('accountName').textContent =
-          u?.username || 'Puter user';
-
-        $('accountStatus').textContent = 'Connected';
-      } else {
+      if (!window.puter?.auth) {
         $('accountName').textContent = 'Guest';
-
-        $('accountStatus').textContent =
-          'Puter sign-in if needed';
+        $('accountStatus').textContent = 'Puter unavailable';
+        return;
       }
+
+      const signedIn = await puter.auth.isSignedIn();
+
+      if (!signedIn) {
+        $('accountName').textContent = 'Guest';
+        $('accountStatus').textContent = 'Sign in if needed';
+        return;
+      }
+
+      const user = await puter.auth.getUser();
+
+      $('accountName').textContent =
+        user?.username || 'Puter user';
+
+      $('accountStatus').textContent = 'Connected';
+
     } catch {
       $('accountName').textContent = 'Guest';
-
-      $('accountStatus').textContent =
-        'Puter sign-in if needed';
+      $('accountStatus').textContent = 'Sign in if needed';
     }
   }
 
-  // Matches the tutorial's documented
-  // string-prompt + stream:true call shape.
-  function makePrompt(messages) {
-    const transcript = messages
-      .slice(-20)
-      .map(m =>
-        `${m.role === 'user' ? 'User' : 'Assistant'}:\n${m.content}`
+  // --------------------------------------------------
+  // BUILD PUTER MESSAGES
+  // --------------------------------------------------
+
+  function buildPuterMessages(chat) {
+    return chat.messages
+      .filter(message =>
+        message.role === 'user' ||
+        message.role === 'assistant'
       )
-      .join('\n\n');
+      .map(message => {
+        if (
+          message.role === 'assistant' ||
+          !message.files?.length
+        ) {
+          return {
+            role: message.role,
+            content: message.content || ''
+          };
+        }
 
-    return `Continue this conversation as a helpful AI assistant. Use the transcript as context.
+        const content = message.files.map(file => ({
+          type: 'file',
+          puter_path: file.path
+        }));
 
-${transcript}
+        content.push({
+          type: 'text',
+          text: message.content || 'Please analyze the attached files.'
+        });
 
-Assistant:`;
+        return {
+          role: 'user',
+          content
+        };
+      });
   }
 
+  // --------------------------------------------------
+  // SEND MESSAGE
+  // --------------------------------------------------
+
   async function send(raw) {
-    const text = raw.trim();
+    const text = String(raw || '').trim();
 
-    if (!text || busy) return;
+    if (busy) return;
 
-    if (!window.puter?.ai?.chat) {
-      toast('Puter.js did not load. Check your connection and reload.');
+    if (!text && !pendingFiles.length) {
       return;
     }
 
-    if (!activeId) newChat();
-
-    const c = active();
-
-    c.messages.push({
-      role: 'user',
-      content: text
-    });
-
-    if (c.messages.length === 1) {
-      c.title =
-        text.slice(0, 34) +
-        (text.length > 34 ? '…' : '');
-    }
-
-    $('promptInput').value = '';
-    $('promptInput').style.height = 'auto';
-
-    save();
-    render();
-    setBusy(true);
-
-    const assistant = {
-      role: 'assistant',
-      content: ''
-    };
-
-    c.messages.push(assistant);
-
-    const aiIndex = c.messages.length - 1;
-
-    render();
-
-    try {
-      const prompt = makePrompt(
-        c.messages.slice(0, -1)
+    if (!window.puter?.ai?.chat) {
+      toast(
+        'Puter.js did not load. Check your internet connection.'
       );
 
+      return;
+    }
+
+    if (!activeId) {
+      newChat();
+    }
+
+    const chat = activeChat();
+
+    if (!chat) return;
+
+    setBusy(true);
+
+    let uploadedFiles = [];
+
+    try {
+      // Upload selected files first.
+      uploadedFiles = await uploadPendingFiles();
+
+      const userMessage = {
+        role: 'user',
+        content: text,
+        files: uploadedFiles,
+        timestamp: Date.now()
+      };
+
+      chat.messages.push(userMessage);
+
+      if (chat.messages.length === 1) {
+        chat.title = (
+          text ||
+          uploadedFiles.map(file => file.name).join(', ') ||
+          'New chat'
+        ).slice(0, 38);
+      }
+
+      // Clear pending files after successful upload.
+      pendingFiles = [];
+
+      $('promptInput').value = '';
+      $('promptInput').style.height = 'auto';
+
+      saveChats();
+      render();
+
+      const assistantMessage = {
+        role: 'assistant',
+        content: '',
+        timestamp: Date.now()
+      };
+
+      chat.messages.push(assistantMessage);
+
+      const assistantIndex =
+        chat.messages.length - 1;
+
+      render();
+
+      // Rebuild full conversation, including file references.
+      const messages = buildPuterMessages({
+        messages: chat.messages.slice(0, -1)
+      });
+
+      // Ensure the current request contains a user message.
       const response = await puter.ai.chat(
-        prompt,
+        messages,
         {
           model: model(),
           stream: true
@@ -243,191 +644,368 @@ Assistant:`;
         typeof response[Symbol.asyncIterator] === 'function'
       ) {
         for await (const part of response) {
-          if (
-            typeof part?.text === 'string' &&
-            part.text
-          ) {
-            assistant.content += part.text;
-
-            const body =
-              $('messages')
-                .children[aiIndex]
-                ?.querySelector('.message-body');
-
-            if (body) {
-              body.innerHTML =
-                md(assistant.content) +
-                `<div class="message-tools">
-                   <button data-copy="${aiIndex}">
-                     Copy response
-                   </button>
-                 </div>`;
-
-              $('conversation').scrollTop =
-                $('conversation').scrollHeight;
-            }
+          if (typeof part?.text !== 'string') {
+            continue;
           }
+
+          assistantMessage.content += part.text;
+
+          updateStreamingMessage(
+            assistantMessage,
+            assistantIndex
+          );
         }
-      } else if (typeof response === 'string') {
-        assistant.content = response;
-      } else if (response?.message?.content) {
-        assistant.content = Array.isArray(
-          response.message.content
-        )
-          ? response.message.content
-              .map(x => x?.text || '')
-              .join('\n')
-          : String(response.message.content);
       } else {
-        assistant.content =
-          response?.text ||
+        const result =
+          response?.message?.content ??
+          response?.text ??
+          response;
+
+        assistantMessage.content =
+          typeof result === 'string'
+            ? result
+            : Array.isArray(result)
+              ? result.map(item => item?.text || '').join('\n')
+              : JSON.stringify(result);
+      }
+
+      if (!assistantMessage.content.trim()) {
+        assistantMessage.content =
           'The model returned an empty response.';
       }
 
-      if (!assistant.content.trim()) {
-        assistant.content =
-          'The model returned an empty response.';
+      saveChats();
+
+    } catch (error) {
+      const message = getErrorMessage(error);
+
+      // If upload failed before the user message was saved,
+      // retain pending files so the user can retry.
+      if (uploadedFiles.length === 0 && pendingFiles.length === 0) {
+        // No automatic file deletion: uploaded files may already
+        // exist in the user's Puter storage.
       }
 
-      save();
-    } catch (e) {
-      assistant.content =
-        `I couldn't complete that request. ${e?.message || 'Please try again.'}
+      const chatNow = activeChat();
 
-Check your connection, any Puter sign-in prompt, and whether this model is available.`;
+      if (chatNow) {
+        const last = chatNow.messages.at(-1);
 
-      save();
+        if (
+          last?.role === 'assistant' &&
+          !last.content
+        ) {
+          last.content = `I couldn't complete that request.\n\n${message}`;
+        } else {
+          chatNow.messages.push({
+            role: 'assistant',
+            content: `I couldn't complete that request.\n\n${message}`,
+            timestamp: Date.now()
+          });
+        }
+      }
+
+      saveChats();
+
+      toast(message);
+
     } finally {
       setBusy(false);
       render();
     }
   }
 
-  $('chatForm').addEventListener('submit', e => {
-    e.preventDefault();
+  function updateStreamingMessage(message, index) {
+    const article = $('messages').children[index];
+
+    const body = article?.querySelector('.message-body');
+
+    if (!body) return;
+
+    body.innerHTML =
+      renderMarkdown(message.content) +
+      `
+        <div class="message-tools">
+          <button type="button" data-copy="${index}">
+            Copy response
+          </button>
+        </div>
+      `;
+
+    $('conversation').scrollTop =
+      $('conversation').scrollHeight;
+  }
+
+  // --------------------------------------------------
+  // INPUT EVENTS
+  // --------------------------------------------------
+
+  $('chatForm').addEventListener('submit', event => {
+    event.preventDefault();
+
     send($('promptInput').value);
   });
 
-  $('promptInput').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
+  $('promptInput').addEventListener('keydown', event => {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.isComposing
+    ) {
+      event.preventDefault();
+
       $('chatForm').requestSubmit();
     }
   });
 
   $('promptInput').addEventListener('input', () => {
-    const t = $('promptInput');
+    const input = $('promptInput');
 
-    t.style.height = 'auto';
+    input.style.height = 'auto';
 
-    t.style.height =
-      Math.min(t.scrollHeight, 170) + 'px';
+    input.style.height =
+      `${Math.min(input.scrollHeight, 170)}px`;
   });
 
-  $('newChat').onclick = newChat;
+  // --------------------------------------------------
+  // FILE PICKER
+  // --------------------------------------------------
 
-  $('clearChat').onclick = () => {
-    const c = active();
+  $('attachBtn').addEventListener('click', () => {
+    if (busy) return;
 
-    if (c) {
-      c.messages = [];
-      c.title = 'New chat';
+    $('fileInput').click();
+  });
 
-      save();
-      render();
+  $('fileInput').addEventListener('change', event => {
+    addFiles(event.target.files);
+
+    // Reset input so the same file can be selected again.
+    event.target.value = '';
+  });
+
+  $('attachmentList').addEventListener('click', event => {
+    const button = event.target.closest('[data-remove-file]');
+
+    if (!button) return;
+
+    removePendingFile(
+      Number(button.dataset.removeFile)
+    );
+  });
+
+  // --------------------------------------------------
+  // DRAG AND DROP
+  // --------------------------------------------------
+
+  const dropOverlay = $('dropOverlay');
+
+  let dragDepth = 0;
+
+  document.addEventListener('dragenter', event => {
+    if (!event.dataTransfer?.types?.includes('Files')) {
+      return;
     }
-  };
 
-  $('chatList').addEventListener('click', e => {
-    const d = e.target.closest('[data-delete]');
+    event.preventDefault();
 
-    if (d) {
-      e.stopPropagation();
+    dragDepth++;
 
-      const id = d.dataset.delete;
+    if (!busy) {
+      dropOverlay.classList.add('active');
+    }
+  });
 
-      chats = chats.filter(c => c.id !== id);
+  document.addEventListener('dragover', event => {
+    if (event.dataTransfer?.types?.includes('Files')) {
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener('dragleave', event => {
+    if (!event.dataTransfer?.types?.includes('Files')) {
+      return;
+    }
+
+    dragDepth = Math.max(0, dragDepth - 1);
+
+    if (dragDepth === 0) {
+      dropOverlay.classList.remove('active');
+    }
+  });
+
+  document.addEventListener('drop', event => {
+    if (!event.dataTransfer?.files?.length) {
+      return;
+    }
+
+    event.preventDefault();
+
+    dragDepth = 0;
+
+    dropOverlay.classList.remove('active');
+
+    addFiles(event.dataTransfer.files);
+  });
+
+  // --------------------------------------------------
+  // CHAT HISTORY EVENTS
+  // --------------------------------------------------
+
+  $('newChat').addEventListener('click', () => {
+    if (busy) return;
+
+    newChat();
+  });
+
+  $('clearChat').addEventListener('click', () => {
+    if (busy) return;
+
+    const chat = activeChat();
+
+    if (!chat) return;
+
+    chat.messages = [];
+    chat.title = 'New chat';
+
+    saveChats();
+    render();
+
+    toast('Current chat cleared.');
+  });
+
+  $('chatList').addEventListener('click', event => {
+    const deleteButton =
+      event.target.closest('[data-delete]');
+
+    if (deleteButton) {
+      event.stopPropagation();
+
+      if (busy) return;
+
+      const id = deleteButton.dataset.delete;
+
+      chats = chats.filter(chat => chat.id !== id);
 
       if (activeId === id) {
         activeId = chats[0]?.id || null;
       }
 
-      save();
+      saveChats();
       render();
 
       return;
     }
 
-    const item = e.target.closest('[data-id]');
+    const item = event.target.closest('[data-id]');
 
-    if (item) {
-      activeId = item.dataset.id;
+    if (!item || busy) return;
 
-      render();
+    activeId = item.dataset.id;
 
-      $('sidebar').classList.remove('open');
-    }
+    pendingFiles = [];
+
+    render();
+
+    $('sidebar').classList.remove('open');
   });
 
-  $('messages').addEventListener('click', async e => {
-    const b = e.target.closest('[data-copy]');
+  // --------------------------------------------------
+  // COPY RESPONSE
+  // --------------------------------------------------
 
-    if (!b) return;
+  $('messages').addEventListener('click', async event => {
+    const button = event.target.closest('[data-copy]');
 
-    const m = active()?.messages[
-      Number(b.dataset.copy)
+    if (!button) return;
+
+    const chat = activeChat();
+
+    const message = chat?.messages[
+      Number(button.dataset.copy)
     ];
 
-    if (m) {
-      try {
-        await navigator.clipboard.writeText(m.content);
-        toast('Copied to clipboard');
-      } catch {
-        toast('Clipboard permission unavailable');
-      }
+    if (!message) return;
+
+    try {
+      await navigator.clipboard.writeText(
+        message.content || ''
+      );
+
+      toast('Copied to clipboard.');
+
+    } catch {
+      toast('Clipboard permission unavailable.');
     }
   });
+
+  // --------------------------------------------------
+  // SUGGESTIONS
+  // --------------------------------------------------
 
   document
     .querySelectorAll('.suggestion')
-    .forEach(b =>
-      b.addEventListener('click', () =>
-        send(b.dataset.prompt)
-      )
-    );
+    .forEach(button => {
+      button.addEventListener('click', () => {
+        send(button.dataset.prompt);
+      });
+    });
 
-  $('accountBtn').onclick = () =>
+  // --------------------------------------------------
+  // ACCOUNT MODAL
+  // --------------------------------------------------
+
+  $('accountBtn').addEventListener('click', () => {
     $('modal').classList.add('show');
+  });
 
-  $('modalClose').onclick = () =>
+  $('modalClose').addEventListener('click', () => {
     $('modal').classList.remove('show');
+  });
 
-  $('modal').addEventListener('click', e => {
-    if (e.target === $('modal')) {
+  $('modal').addEventListener('click', event => {
+    if (event.target === $('modal')) {
       $('modal').classList.remove('show');
     }
   });
 
-  $('signInBtn').onclick = async () => {
+  $('signInBtn').addEventListener('click', async () => {
     try {
+      if (!window.puter?.auth) {
+        throw new Error('Puter authentication is unavailable.');
+      }
+
       await puter.auth.signIn();
 
       $('modal').classList.remove('show');
 
       await checkAuth();
 
-      toast('Puter account connected');
-    } catch (e) {
-      toast(e?.message || 'Sign in was cancelled');
+      toast('Puter account connected.');
+
+    } catch (error) {
+      toast(getErrorMessage(error));
     }
-  };
+  });
 
-  $('openSidebar').onclick = () =>
+  // --------------------------------------------------
+  // MOBILE SIDEBAR
+  // --------------------------------------------------
+
+  $('openSidebar').addEventListener('click', () => {
     $('sidebar').classList.add('open');
+  });
 
-  $('closeSidebar').onclick = () =>
+  $('closeSidebar').addEventListener('click', () => {
     $('sidebar').classList.remove('open');
+  });
+
+  // --------------------------------------------------
+  // INITIALIZE
+  // --------------------------------------------------
 
   checkAuth();
+
   render();
+
 })();

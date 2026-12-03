@@ -31,3 +31,4 @@ Then visit `http://localhost:8080`.
 - AI access and usage are provided by Puter and governed by the signed-in user's Puter account and current Puter policies.
 - Chat history is stored only in the current browser's localStorage. Clearing browser data removes it.
 - This is a client-side static app. Do not put private API keys or secrets in its files.
+# asak
